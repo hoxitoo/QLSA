@@ -205,7 +205,7 @@
     },
     "sepolia_folded_nonce": {
       "what": "The folded nonce path (Ф3.2) and the one-slot batch record on Sepolia: contracts/scripts/probe_folded_nonce.js, fresh registries reusing QLSAVerifierRecursive 0x78dc…4a66, fixtures tree_recursive_bundles_e2e.json / tree_nonce_bundles_e2e.json.",
-      "run": "GitHub Actions 'Measure folded nonce path' run 44469446248, 2026-11-19. PARTIAL: plain, 1 and 25 measured; the script then failed on its own follow-up read (below), so 150 was not sent.",
+      "run": "GitHub Actions 'Measure folded nonce path': run 44469446248 (2026-11-19) measured plain, 1 and 25, then failed on its own follow-up read (script_failure below); run 48138283561 (2026-12-08, statements=150) measured 150 with the fixed script. COMPLETE.",
       "plain_submitBatch": {
         "sepolia": 14659398,
         "local": 14576578,
@@ -231,6 +231,17 @@
         "local": 2119,
         "note": "IDENTICAL: the delta to local is the same 90,020 at 1 and at 25 updates, so the per-update cost carries no Sepolia premium at all — an update creates no state. Mapping path on the same network: 117,205 per new sender, 19,285 per returning one."
       },
+      "folded_150_updates": {
+        "sepolia": 15153124,
+        "local": 15063104,
+        "delta": 90020,
+        "tx": "0x4fd4bb25d454ad95d9ff945a2d5051f1dbc9caf20d812a667dc2e5e99ea87662",
+        "note": "The same +90,020 as at 1 and 25 updates, across a root-depth step (log 15 -> 16): neither the update count nor the larger root adds anything Sepolia-specific."
+      },
+      "marginal_per_update_25to150": {
+        "sepolia": 3335,
+        "local": 3335
+      },
       "registry_deploy": {
         "mapping_mode": 11493947,
         "accumulator_mode": 11604187,
@@ -239,9 +250,9 @@
       },
       "economics": {
         "headroom_above_1_update": 2091844,
-        "ceiling_at_local_25to150_marginal": 627,
+        "ceiling": 627,
         "break_even": 296,
-        "note": "Ceiling and break-even use the LOCAL 25->150 marginal (3,335) until 150 is measured here; break-even assumes 52,944 gas of calldata saved per signature (mainnet pricing). On the mapping path the same network gave ceiling ~13 and no break-even."
+        "note": "Ceiling at the 25->150 marginal (3,335), both marginals measured on Sepolia. Break-even assumes 52,944 gas of calldata saved per signature (mainnet pricing). On the mapping path the same network gave ceiling ~13 and no break-even."
       },
       "script_failure": {
         "what": "The 25-update transaction was mined (status 1, gas identical to local + the same delta), but the script's follow-up eth_call nonceStateRoot() returned the old root and it threw.",
