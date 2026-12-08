@@ -2571,6 +2571,8 @@ pub fn prove_aggregation_tree_with_nonce(
         for (g, group) in groups.iter().enumerate() {
             let proved = node::prove_tree_node_with_nonce(group, at_root)
                 .map_err(|e| format!("level {} node {g}: {e}", levels.len()))?;
+            self_check_tree_node(&proved, group, at_root)
+                .map_err(|e| format!("level {} node {g}: {e}", levels.len()))?;
             nodes.push(proved);
             columns.push(
                 node::tree_node_trace_columns_with_nonce(group, at_root)
@@ -2602,6 +2604,42 @@ pub fn prove_aggregation_tree_with_nonce(
     }
 
     Ok(AggregationTree { levels, fan_in })
+}
+
+/// A-6, the production-path half: check a freshly proved node before it is
+/// handed upward or wrapped for the chain.
+///
+/// The check is the verifier that DERIVES every pinned root from the children's
+/// channel inputs (`verify_tree_node(_with_nonce)`), not one that trusts the
+/// prover's own `roots`. On-chain verification is VFRI-partial — FRI,
+/// Fiat-Shamir and Merkle binding, not the AIR constraints — so this is what
+/// the tree's correctness rests on in the product. Until 2026-12-08 it ran only
+/// in tests; now no tree leaves `prove_aggregation_tree_with_nonce` without
+/// every node having passed it.
+///
+/// It is not free, and the number is recorded rather than assumed (it was the
+/// reason this was deferred): at the production shape — two leaves, q=20, node
+/// log 15 — proving a node took 27.1 s and this check 7.6 s, **+28 %**
+/// (`QLSA_SELF_CHECK_Q=20 cargo test a_self_checked_tree_reports_its_verification_time`,
+/// 2026-12-08, 4 cores). Kept on unconditionally: a tree that is fast and wrong
+/// is the thing A-6 was about. Making it cheaper is Ф4's.
+pub(crate) fn self_check_tree_node(
+    proved: &crate::recursive::composition_channel_t8::TreeNodeResult,
+    group: &[crate::recursive::composition_channel_t8::TreeStatement],
+    at_root: Option<crate::recursive::composition_channel_t8::NonceWitness<'_>>,
+) -> Result<(), String> {
+    use crate::recursive::composition_channel_t8 as node;
+    let ok = match at_root {
+        None => node::verify_tree_node(&proved.proof, proved.log_size, group),
+        Some((st, _)) => node::verify_tree_node_with_nonce(&proved.proof, proved.log_size, group, st),
+    }
+    .map_err(|e| format!("self-check: {e}"))?;
+    if ok {
+        Ok(())
+    } else {
+        Err("self-check: the node does not verify against the roots its children \
+             committed — refusing to aggregate it".into())
+    }
 }
 
 /// What a proved aggregation tree hands back.
@@ -6838,6 +6876,58 @@ mod tests_vfri8 {
         assert_eq!(tree.levels[0].nodes.len(), 2);
         assert_eq!(tree.depth(), 2);
         assert_eq!(tree.root().challenges.len(), 2, "the root has two children");
+    }
+
+    /// A-6, the production-path half: the gate every node passes in
+    /// `prove_aggregation_tree_with_nonce`, tested in both directions. An honest
+    /// node passes; a node whose proof was altered, or that is presented as the
+    /// proof of different children, is refused. Also reports what the gate
+    /// costs against proving, since the reason it was deferred was time.
+    #[test]
+    fn a_self_checked_tree_reports_its_verification_time() {
+        use crate::recursive::composition_channel_t8 as node;
+
+        // q=1 keeps the default run quick; QLSA_SELF_CHECK_Q=20 measures the
+        // production shape (the figure recorded in TECH_DEBT § A-6).
+        let q: usize = std::env::var("QLSA_SELF_CHECK_Q").ok()
+            .and_then(|v| v.parse().ok()).unwrap_or(1);
+        let merkle_root: Vec<u8> = (0..32).map(|i| ((11 + 7 * i) % 256) as u8).collect();
+        let (l10, l8) = dual_leaves(&[16600, 16601], &merkle_root, q);
+        let ms = memberships_for(&l10, &l8, node::Group::Log10, &merkle_root, q, Some(6));
+        let seed = seed_of(&ms);
+        let group: Vec<_> = l10.iter().zip(&ms)
+            .map(|((c, d), m)| tree_statement_from_columns(
+                c, *d, &seed, q, Some(6), Some(m.clone())).expect("stmt"))
+            .collect();
+
+        let t0 = std::time::Instant::now();
+        let proved = node::prove_tree_node_with_nonce(&group, None).expect("node");
+        let prove_s = t0.elapsed().as_secs_f64();
+        let t1 = std::time::Instant::now();
+        self_check_tree_node(&proved, &group, None).expect("an honest node passes");
+        let check_s = t1.elapsed().as_secs_f64();
+        eprintln!("node log {}: prove {prove_s:.2} s, self-check {check_s:.3} s ({:.1}%)",
+                  proved.log_size, 100.0 * check_s / prove_s);
+
+        // An altered proof is refused (or fails to decode — either way, refused).
+        let honest = proved.proof.clone();
+        let mut proved = proved;
+        let mid = proved.proof.len() / 2;
+        proved.proof[mid] ^= 0x01;
+        assert!(self_check_tree_node(&proved, &group, None).is_err(),
+                "an altered node proof must not pass");
+        proved.proof = honest;
+
+        // The honest proof presented for its children in the other order is a
+        // claim about different statements: refused.
+        let swapped = vec![group[1].clone(), group[0].clone()];
+        assert!(self_check_tree_node(&proved, &swapped, None).is_err(),
+                "a node must not pass as the proof of other children");
+
+        // And the whole tree goes through the gate: proving it succeeds only
+        // because every node passed.
+        let tree = prove_aggregation_tree(&l10, &ms, &seed, q, Some(6), 2).expect("tree");
+        assert_eq!(tree.node_count(), 1);
     }
 
     #[test]
