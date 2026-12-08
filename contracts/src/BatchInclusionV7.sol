@@ -39,6 +39,18 @@ interface IBatchFinality {
 ///
 /// The proof data — both trace roots, the index and the siblings — comes from
 /// the aggregator (Rust `vfri2_bridge::batch_inclusion_proofs`).
+///
+/// **`index` is not an identifier — do not key anything on it.** The tree
+/// duplicates the last node of an odd level, so the last member's path also
+/// verifies at the index one past its own (pinned by the Rust test
+/// `every_member_gets_an_inclusion_proof_that_lands_on_r`), and with an empty
+/// path (a one-member batch) the index is not read at all. Neither lets a
+/// non-member in; they only mean the same member can be shown at two indices.
+/// To deduplicate, key on `txHash` — or better, on the sender's nonce, which is
+/// what replay protection is for.
+///
+/// `registry` must be a contract exposing `isBatchFinalized`; any other address
+/// makes the call revert rather than answer.
 contract BatchInclusionV7 {
     uint256 private constant P = 0x7FFFFFFF; // M31
 

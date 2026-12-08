@@ -4592,6 +4592,15 @@ mod tests_vfri8 {
         assert_ne!(walk(&p.tx_hash, &p.trace_root10, &p.trace_root8, 0, &p.siblings), root,
                    "nor the right path at another index");
 
+        // An INDEX is not an identifier. An odd level duplicates its last node,
+        // so the last member's path also lands on R at the index one past it —
+        // here member 2 verifies at 2 and at 3. Harmless for the question asked
+        // (no transaction gets in that is not a member), but a caller must not
+        // key anything on `index`; BatchInclusionV7's NatSpec says so.
+        let last = &proofs[2];
+        assert_eq!(walk(&last.tx_hash, &last.trace_root10, &last.trace_root8, 3, &last.siblings), root,
+                   "documented: the duplicated last node verifies at index+1 too");
+
         // R is the root the aggregation tree runs under: same triples, same tree.
         let (_, _, triples) = batch_leaf_inputs(&entries, &tx_hashes, 1).unwrap();
         let tree = crate::batch_tree::build_batch_tree_dual(&triples).unwrap();
