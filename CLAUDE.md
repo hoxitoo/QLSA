@@ -40,7 +40,7 @@ mypy core/ aggregator/ --strict --ignore-missing-imports --exclude 'aggregator/a
 # Build and install the Rust PyO3 extension (required for STARK tests)
 cd stark_stwo && maturin develop --features python --release && cd ..
 
-# Run Rust tests (583 passing, 126 ignored slow STARK integration tests — 2026-11-19)
+# Run Rust tests (585 passing, 127 ignored slow STARK integration tests — 2026-12-08)
 #
 # ALWAYS use `cargo test`, never `cargo build`, to decide whether code is dead.
 # `cargo build` does not compile `#[cfg(test)]`, so its "never used" warning is
@@ -212,6 +212,7 @@ Always use `bincode::encode_to_vec` / `bincode::decode_from_slice` with these ty
 | `QLSAVerifierRecursive.sol` | outer verifier — a STARK proving "I verified a VFRI11 STARK". `verifyRecursive` **2,290,000 gas**, constant in batch size |
 | `BatchRegistryV5.sol` | direct path; both V23 trace groups in ONE transaction with cross-proof binding |
 | `BatchRegistryV7.sol` | recursive path; two cross-bound recursive bundles, plus `txListRoot`. Also carries the **nonce accumulator** (below) |
+| `BatchInclusionV7.sol` | per-transaction question (2026-12-08): `isIncluded(registry, merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings)` — the member's leaf (Rust `batch_leaf_dual`) has a Poseidon2-t8 path to R, and the registry has finalized R. No storage; works against any deployed V7. ~82k gas at depth 1, ~+12k per level. Proof data: Rust `vfri2_bridge::batch_inclusion_proofs` (shares `batch_leaf_inputs` with the tree, so the two cannot drift) |
 
 **`BatchRegistryV7`'s nonce path is chosen IMMUTABLY at construction** —
 `constructor(owner, verifier, initialRoot, nonceDepth)`. `nonceDepth == 0` is the
@@ -356,7 +357,11 @@ Commit and push to that branch freely. **Never create a PR or merge into `main` 
 > `verify_tree_root_bundles_with_nonce`. The no-nonce path is byte-identical
 > (tree fixture regenerated, empty diff). The contract half waits for 2026-10-10.
 > A-6 follow-up: a leaf's membership root must equal the seed it was proved under
-> (`tree_node_expected_roots`). The run's path was re-checked end to end against a
+> (`tree_node_expected_roots`). **A-6 production half closed 2026-12-08:**
+> `prove_aggregation_tree_with_nonce` (the one function every production entry
+> reaches) runs `self_check_tree_node` → `verify_tree_node(_with_nonce)` on every
+> node right after proving it and refuses the tree on failure. Measured cost: +28 %
+> per node at the production shape (7.6 s check on a 27.1 s node, q=20, log 15). The run's path was re-checked end to end against a
 > standalone node: deploy 8,318,209, submission 14,726,046, `finalized=True`.
 > **First public-network run: 2026-11-17, Sepolia** — 2 signatures, one
 > transaction, `finalized=True`, 15,312,023 gas (4.0% above local). A replay of the
