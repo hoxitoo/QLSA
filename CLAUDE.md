@@ -40,7 +40,7 @@ mypy core/ aggregator/ --strict --ignore-missing-imports --exclude 'aggregator/a
 # Build and install the Rust PyO3 extension (required for STARK tests)
 cd stark_stwo && maturin develop --features python --release && cd ..
 
-# Run Rust tests (584 passing, 126 ignored slow STARK integration tests — 2026-12-08)
+# Run Rust tests (585 passing, 127 ignored slow STARK integration tests — 2026-12-08)
 #
 # ALWAYS use `cargo test`, never `cargo build`, to decide whether code is dead.
 # `cargo build` does not compile `#[cfg(test)]`, so its "never used" warning is
@@ -212,6 +212,7 @@ Always use `bincode::encode_to_vec` / `bincode::decode_from_slice` with these ty
 | `QLSAVerifierRecursive.sol` | outer verifier — a STARK proving "I verified a VFRI11 STARK". `verifyRecursive` **2,290,000 gas**, constant in batch size |
 | `BatchRegistryV5.sol` | direct path; both V23 trace groups in ONE transaction with cross-proof binding |
 | `BatchRegistryV7.sol` | recursive path; two cross-bound recursive bundles, plus `txListRoot`. Also carries the **nonce accumulator** (below) |
+| `BatchInclusionV7.sol` | per-transaction question (2026-12-08): `isIncluded(registry, merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings)` — the member's leaf (Rust `batch_leaf_dual`) has a Poseidon2-t8 path to R, and the registry has finalized R. No storage; works against any deployed V7. ~82k gas at depth 1, ~+12k per level. Proof data: Rust `vfri2_bridge::batch_inclusion_proofs` (shares `batch_leaf_inputs` with the tree, so the two cannot drift) |
 
 **`BatchRegistryV7`'s nonce path is chosen IMMUTABLY at construction** —
 `constructor(owner, verifier, initialRoot, nonceDepth)`. `nonceDepth == 0` is the

@@ -2671,6 +2671,124 @@ pub struct AggregationTreeSummary {
     pub fan_in: usize,
 }
 
+/// Leaf columns, and the `(tx_id, tr10, tr8)` triple of every member, for a batch.
+///
+/// ONE function for the aggregation tree ([`prove_mldsa_aggregation_tree_with_nonce`])
+/// and the inclusion proofs a member is handed ([`batch_inclusion_proofs`]): if the
+/// two built their triples separately, a drift between them would make every
+/// inclusion proof land on a root that is not the batch's.
+#[allow(clippy::type_complexity)]
+pub(crate) fn batch_leaf_inputs(
+    entries: &[(
+        [[i64; 256]; 5],
+        [i64; 256],
+        [[i64; 256]; 6],
+        Vec<[i64; 256]>,
+        [[bool; 256]; 6],
+    )],
+    tx_hashes: &[[u8; 32]],
+    n_queries: usize,
+) -> Result<(
+    Vec<(Vec<Vec<u32>>, u32)>,
+    Vec<(Vec<Vec<u32>>, u32)>,
+    Vec<([u64; 4], [u64; 4], [u64; 4])>,
+), String> {
+    use crate::batch_tree::words_from_hash;
+
+    if tx_hashes.len() != entries.len() {
+        return Err(format!(
+            "one transaction hash per signature: {} signatures, {} hashes",
+            entries.len(), tx_hashes.len()));
+    }
+    let mut leaves = Vec::with_capacity(entries.len());
+    let mut leaves8 = Vec::with_capacity(entries.len());
+    let mut triples = Vec::with_capacity(entries.len());
+    for (i, ((z, c, t1, a_hat, hints), tx_hash)) in entries.iter().zip(tx_hashes).enumerate() {
+        // SEED_FOR_COLUMNS is not a Fiat-Shamir seed and never reaches a
+        // channel: the column builders validate its length and ignore it. Named
+        // so rather than passed as a bare `[0u8; 32]`, which would read like a
+        // seed that happens to be zero.
+        const SEED_FOR_COLUMNS: [u8; 32] = [0u8; 32];
+        let (c10, d10) = v23_vfri11_cols_log10(z, c, t1, a_hat, &SEED_FOR_COLUMNS, n_queries)
+            .map_err(|e| format!("signature {i} (log10): {e}"))?;
+        let (c8, d8) = v23_vfri11_cols_log8(z, c, t1, a_hat, hints, &SEED_FOR_COLUMNS, n_queries)
+            .map_err(|e| format!("signature {i} (log8): {e}"))?;
+        let t10 = trace_root_t8(&c10, d10).map_err(|e| format!("signature {i} (log10): {e}"))?;
+        let t8 = trace_root_t8(&c8, d8).map_err(|e| format!("signature {i} (log8): {e}"))?;
+        triples.push((
+            words_from_hash(tx_hash),
+            p2t8_node_words(&t10),
+            p2t8_node_words(&t8),
+        ));
+        leaves.push((c10, d10));
+        leaves8.push((c8, d8));
+    }
+
+    Ok((leaves, leaves8, triples))
+}
+
+/// What a batch member needs to show, on chain, that its transaction is in a
+/// finalized batch: `BatchInclusionV7.isIncluded(registry, merkleRoot, txHash,
+/// traceRoot10, traceRoot8, index, siblings)`.
+///
+/// The leaf binds the transaction hash (its first 124 bits) to the trace roots
+/// of the two proofs that verified its signature, and R — `merkleRoot` — is the
+/// root the aggregation tree proved every leaf's statement under. So inclusion
+/// plus finalization says "this transaction's signature is among the ones the
+/// finalized batch proof covers" — with the limits that claim always had:
+/// limitation 0 (the FIPS 204 hash step is outside the circuit) and on-chain
+/// verification being VFRI-partial.
+#[derive(Clone, Debug)]
+pub struct InclusionProof {
+    pub tx_hash: [u8; 32],
+    /// The member's leaf proofs' trace roots, packed as on chain.
+    pub trace_root10: [u8; 32],
+    pub trace_root8: [u8; 32],
+    pub index: usize,
+    /// Bottom-up; the sibling of an odd level's last node is itself.
+    pub siblings: Vec<[u8; 32]>,
+}
+
+/// R and every member's [`InclusionProof`], without proving anything: the leaf
+/// triples depend only on the columns' trace roots, which is what lets R be
+/// known before the tree is proved (see [`prove_mldsa_aggregation_tree_with_nonce`]).
+#[allow(clippy::type_complexity)]
+pub fn batch_inclusion_proofs(
+    entries: &[(
+        [[i64; 256]; 5],
+        [i64; 256],
+        [[i64; 256]; 6],
+        Vec<[i64; 256]>,
+        [[bool; 256]; 6],
+    )],
+    tx_hashes: &[[u8; 32]],
+    n_queries: usize,
+) -> Result<([u8; 32], Vec<InclusionProof>), String> {
+    use crate::batch_tree::{build_batch_tree_dual, node_words};
+    if entries.is_empty() {
+        return Err("need ≥ 1 signature".into());
+    }
+    let (_, _, triples) = batch_leaf_inputs(entries, tx_hashes, n_queries)?;
+    let tree = build_batch_tree_dual(&triples)?;
+    let root = p2t8_pack(node_words(&tree.root()));
+    let proofs = triples
+        .iter()
+        .zip(tx_hashes)
+        .enumerate()
+        .map(|(i, ((_, tr10, tr8), h))| {
+            let (siblings, _) = tree.membership_proof(i)?;
+            Ok(InclusionProof {
+                tx_hash: *h,
+                trace_root10: p2t8_pack(*tr10),
+                trace_root8: p2t8_pack(*tr8),
+                index: i,
+                siblings,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((root, proofs))
+}
+
 /// Aggregate N ML-DSA-65 witnesses into ONE root proof.
 ///
 /// Each entry is one signature's extracted witness `(z, c, t1, a_hat, hints)`.
@@ -2716,7 +2834,7 @@ pub fn prove_mldsa_aggregation_tree_with_nonce(
     fan_in: usize,
     nonce: Option<crate::recursive::composition_channel_t8::NonceWitness<'_>>,
 ) -> Result<AggregationTreeSummary, String> {
-    use crate::batch_tree::{build_batch_tree_dual, node_words, words_from_hash};
+    use crate::batch_tree::{build_batch_tree_dual, node_words};
     use crate::recursive::composition_channel_t8::{BatchMembership, Group};
 
     if entries.is_empty() {
@@ -2740,29 +2858,7 @@ pub fn prove_mldsa_aggregation_tree_with_nonce(
     // Before this, an external SHA3 root was the seed and R was computed
     // separately and kept internal — leaving the on-chain identifier saying
     // nothing about the proofs.
-    let mut leaves = Vec::with_capacity(entries.len());
-    let mut leaves8 = Vec::with_capacity(entries.len());
-    let mut triples = Vec::with_capacity(entries.len());
-    for (i, ((z, c, t1, a_hat, hints), tx_hash)) in entries.iter().zip(tx_hashes).enumerate() {
-        // SEED_FOR_COLUMNS is not a Fiat-Shamir seed and never reaches a
-        // channel: the column builders validate its length and ignore it. Named
-        // so rather than passed as a bare `[0u8; 32]`, which would read like a
-        // seed that happens to be zero.
-        const SEED_FOR_COLUMNS: [u8; 32] = [0u8; 32];
-        let (c10, d10) = v23_vfri11_cols_log10(z, c, t1, a_hat, &SEED_FOR_COLUMNS, n_queries)
-            .map_err(|e| format!("signature {i} (log10): {e}"))?;
-        let (c8, d8) = v23_vfri11_cols_log8(z, c, t1, a_hat, hints, &SEED_FOR_COLUMNS, n_queries)
-            .map_err(|e| format!("signature {i} (log8): {e}"))?;
-        let t10 = trace_root_t8(&c10, d10).map_err(|e| format!("signature {i} (log10): {e}"))?;
-        let t8 = trace_root_t8(&c8, d8).map_err(|e| format!("signature {i} (log8): {e}"))?;
-        triples.push((
-            words_from_hash(tx_hash),
-            p2t8_node_words(&t10),
-            p2t8_node_words(&t8),
-        ));
-        leaves.push((c10, d10));
-        leaves8.push((c8, d8));
-    }
+    let (leaves, leaves8, triples) = batch_leaf_inputs(entries, tx_hashes, n_queries)?;
 
     let batch_tree = build_batch_tree_dual(&triples)?;
     let batch_root = node_words(&batch_tree.root());
@@ -4453,6 +4549,94 @@ mod tests_vfri8 {
         println!("wrote {path}");
         println!("  1 update  : {} updates, binding 0x{}", st1.updates.len(), hex::encode(bound1));
         println!("  25 updates: {} updates, binding 0x{}", st25.updates.len(), hex::encode(bound25));
+    }
+
+    /// Backlog item 7 — a member's inclusion proof, checked the way the
+    /// contract checks it: leaf from (tx hash, both trace roots), path to R.
+    /// In both directions: every member's proof lands on R; a different tx
+    /// hash, a different trace root, or another member's index does not.
+    #[test]
+    fn every_member_gets_an_inclusion_proof_that_lands_on_r() {
+        use crate::batch_tree::{batch_leaf_dual, node_words, words_from_hash};
+
+        let mut entries = Vec::new();
+        let mut tx_hashes = Vec::new();
+        for (k, seed) in [16600u64, 16601, 16602].into_iter().enumerate() {
+            let (z, c, t1, a_hat) = super::tests::make_v23_inputs(seed);
+            entries.push((z, c, t1, a_hat, [[false; 256]; 6]));
+            tx_hashes.push(std::array::from_fn::<u8, 32, _>(|i| ((k * 37 + i * 11) % 256) as u8));
+        }
+        let (root, proofs) = batch_inclusion_proofs(&entries, &tx_hashes, 1).expect("proofs");
+        assert_eq!(proofs.len(), 3);
+
+        let walk = |h: &[u8; 32], t10: &[u8; 32], t8: &[u8; 32], index: usize, sibs: &[[u8; 32]]| {
+            let mut cur = batch_leaf_dual(words_from_hash(h), node_words(t10), node_words(t8));
+            let mut idx = index;
+            for s in sibs {
+                cur = if idx & 1 == 0 { hash_pair_p2t8(&cur, s) } else { hash_pair_p2t8(s, &cur) };
+                idx >>= 1;
+            }
+            cur
+        };
+        for p in &proofs {
+            assert_eq!(walk(&p.tx_hash, &p.trace_root10, &p.trace_root8, p.index, &p.siblings), root,
+                       "member {} must land on R", p.index);
+        }
+        let p = &proofs[1];
+        let mut other_tx = p.tx_hash;
+        other_tx[0] ^= 1;
+        assert_ne!(walk(&other_tx, &p.trace_root10, &p.trace_root8, p.index, &p.siblings), root,
+                   "another transaction must not ride a member's path");
+        assert_ne!(walk(&p.tx_hash, &proofs[0].trace_root10, &p.trace_root8, p.index, &p.siblings), root,
+                   "another proof's trace root must not");
+        assert_ne!(walk(&p.tx_hash, &p.trace_root10, &p.trace_root8, 0, &p.siblings), root,
+                   "nor the right path at another index");
+
+        // R is the root the aggregation tree runs under: same triples, same tree.
+        let (_, _, triples) = batch_leaf_inputs(&entries, &tx_hashes, 1).unwrap();
+        let tree = crate::batch_tree::build_batch_tree_dual(&triples).unwrap();
+        assert_eq!(p2t8_pack(node_words(&tree.root())), root);
+    }
+
+    /// Fixture for `BatchInclusionV7` (backlog item 7): inclusion proofs for the
+    /// two members of the batch in `tree_recursive_bundles_e2e.json`, so the
+    /// Solidity test checks them against the SAME finalized batch. Nothing is
+    /// re-proved — R depends only on the leaf columns' trace roots — and the
+    /// writer asserts the R it rebuilds is the fixture's `merkleRoot`.
+    ///
+    /// Run with: cargo test write_tree_inclusion_fixture -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn write_tree_inclusion_fixture() {
+        let n_queries = 20usize;
+        let mut entries = Vec::new();
+        let mut tx_hashes = Vec::new();
+        for (k, seed) in [16600u64, 16601].into_iter().enumerate() {
+            let (z, c, t1, a_hat) = super::tests::make_v23_inputs(seed);
+            entries.push((z, c, t1, a_hat, [[false; 256]; 6]));
+            tx_hashes.push(std::array::from_fn::<u8, 32, _>(|i| ((k * 37 + i * 11) % 256) as u8));
+        }
+        let (root, proofs) = batch_inclusion_proofs(&entries, &tx_hashes, n_queries).expect("proofs");
+
+        let tree_fx = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/test/fixtures/tree_recursive_bundles_e2e.json")).unwrap();
+        let want = format!("\"merkleRoot\": \"0x{}\"", hex::encode(root));
+        assert!(tree_fx.contains(&want),
+                "the rebuilt R must be the finalized fixture batch's merkleRoot");
+
+        let hx = |b: &[u8]| format!("\"0x{}\"", hex::encode(b));
+        let members: Vec<String> = proofs.iter().map(|p| format!(
+            "    {{ \"txHash\": {}, \"traceRoot10\": {}, \"traceRoot8\": {}, \"index\": {}, \"siblings\": [{}] }}",
+            hx(&p.tx_hash), hx(&p.trace_root10), hx(&p.trace_root8), p.index,
+            p.siblings.iter().map(|s| hx(s)).collect::<Vec<_>>().join(", "))).collect();
+        let json = format!(
+            "{{\n  \"_note\": \"Inclusion proofs for the members of tree_recursive_bundles_e2e.json. Regenerate with: cargo test write_tree_inclusion_fixture -- --ignored\",\n  \"merkleRoot\": {},\n  \"members\": [\n{}\n  ]\n}}\n",
+            hx(&root), members.join(",\n"));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"),
+                           "/../contracts/test/fixtures/tree_inclusion_e2e.json");
+        std::fs::write(path, json).unwrap();
+        println!("wrote {path}");
     }
 
     /// Ф3.2 contract half — a batch that ALSO moves the nonce accumulator, in

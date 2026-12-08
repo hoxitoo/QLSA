@@ -19,7 +19,19 @@
   (`QLSA_SELF_CHECK_Q=20` — боевая форма). **Цена +28 %:** узел log 15 — 27,1 с
   доказательство, 7,6 с проверка. Гипотеза для Ф4: верификатор заново строит
   preprocessed-дерево, уже построенное прувером.
-- **Следующий — п. 7** (членство транзакции on-chain).
+- **П. 7, контрактная часть — сделана:** `contracts/src/BatchInclusionV7.sol`
+  (`isMember` чистая, `isIncluded` + `registry.isBatchFinalized`), без хранилища,
+  реестр не трогается → работает и с Sepolia v8. Лист = `batch_leaf_dual(txId,
+  tr10, tr8)`, txId = первые 124 бита хеша (LE), trace roots обязаны быть
+  каноническими t=8 узлами. Rust: `batch_leaf_inputs` (общий с деревом),
+  `InclusionProof`, `batch_inclusion_proofs`; тест
+  `every_member_gets_an_inclusion_proof_that_lands_on_r`, генератор
+  `write_tree_inclusion_fixture` (сверяет R с фикстурой финализированного
+  батча — это же доказывает, что рефакторинг дерева R не изменил). Solidity:
+  `BatchInclusionV7.test.js` (11). Газ ~82k при глубине 1, ~+12k за уровень.
+- **Дальше по п. 7:** выдать доказательство клиенту — PyO3-обёртка
+  `batch_inclusion_proofs`, `BatchResult`, `GET /transaction/{hash}/inclusion`,
+  SDK. Тесты: Solidity 305, Rust 585 (127 ignored).
 
 ## 2026-11-19: Ф3.2 контракт готов — аккумулятор в батче ОКУПАЕТСЯ (последнее сделанное)
 
