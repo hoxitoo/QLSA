@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from core.transaction import Transaction
 from aggregator.batcher import BatchResult, Batcher
+from stark.prover import InclusionProof
 from aggregator.mempool import DuplicateTxError, Mempool
 
 logger = logging.getLogger(__name__)
@@ -177,6 +178,26 @@ class AggregatorNode:
         """O(1) lookup of a BatchResult by batch_id. Returns None if not found."""
         with self._lock:
             return self._batch_index.get(batch_id)
+
+    def get_inclusion(self, tx_hash_hex: str) -> tuple[BatchResult, InclusionProof] | None:
+        """The batch holding this transaction and its proof of membership in R
+        (``BatchInclusionV7.isIncluded``), or None when the transaction is not in
+        retained history or its batch carries no tree proof.
+
+        Finalization is not checked here — the node does not watch the chain;
+        ``isIncluded`` asks the registry itself.
+        """
+        try:
+            tx_hash = bytes.fromhex(tx_hash_hex)
+        except ValueError:
+            return None
+        with self._lock:
+            batch_id = self._tx_to_batch.get(tx_hash_hex)
+            result = None if batch_id is None else self._batch_index.get(batch_id)
+        if result is None:
+            return None
+        proof = result.inclusion_for(tx_hash)
+        return None if proof is None else (result, proof)
 
     def get_transaction_batch(self, tx_hash_hex: str) -> str | None:
         """Return the batch_id that contains this tx, or None if not found in history."""

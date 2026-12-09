@@ -51,6 +51,33 @@ class TransactionStatus:
 
 
 @dataclass
+class TransactionInclusion:
+    """A transaction's proof of membership in its batch root R.
+
+    The fields are the arguments of ``BatchInclusionV7.isIncluded(registry,
+    merkle_root, tx_hash, trace_root10, trace_root8, index, siblings)`` besides
+    the registry — all 0x-hex, ready for a web3 call. Whether R is FINALIZED is
+    the registry's answer: ``isIncluded`` asks it on-chain.
+
+    ``index`` is not an identifier (the last member of an odd tree level also
+    verifies at ``index + 1``); key on ``tx_hash``.
+    """
+    tx_hash: str
+    batch_id: str
+    merkle_root: str
+    trace_root10: str
+    trace_root8: str
+    index: int
+    siblings: list[str]
+
+    def contract_args(self) -> tuple[str, str, str, str, int, list[str]]:
+        """``(merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings)`` —
+        pass after the registry address to ``BatchInclusionV7.isIncluded``."""
+        return (self.merkle_root, self.tx_hash, self.trace_root10,
+                self.trace_root8, self.index, list(self.siblings))
+
+
+@dataclass
 class WitnessStatus:
     """Result of an ML-DSA-65 arithmetic witness STARK proof.
 
@@ -144,6 +171,13 @@ class BatchStatus:
     has_vfri10: bool = False
     vfri10_commitment_log10: str | None = None  # 32-char hex (Poseidon2 t=4 backend)
     vfri10_commitment_log8:  str | None = None  # 32-char hex (Poseidon2 t=4 backend)
+    # ── Aggregation tree (BatchRegistryV7 path) ───────────────────────────────
+    #: Whether EVERY signature in the batch is covered by the tree proof — and
+    #: hence whether ``get_inclusion`` can serve each transaction's proof.
+    has_tree_proof: bool = False
+    #: **R**, 0x-hex — the ``merkleRoot`` BatchRegistryV7 / BatchInclusionV7
+    #: take. NOT ``merkle_root`` above, which is the pre-proof SHA3 root.
+    tree_merkle_root: str | None = None
 
 
 @dataclass

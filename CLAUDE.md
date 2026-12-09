@@ -27,7 +27,7 @@ benchmarks/     bench_core.py, bench_stark.py, bench_poly_circuits.py, bench_wit
 ## Key Commands
 
 ```bash
-# Run all Python tests (530 passing + 1 skipped with PyO3 ext, 2026-10-08; use `python3 -m pytest`
+# Run all Python tests (560 passing + 1 skipped with PyO3 ext, 2026-12-09; use `python3 -m pytest`
 # if a bare `pytest` resolves to an interpreter without liboqs)
 pytest tests/ -v
 
@@ -40,7 +40,7 @@ mypy core/ aggregator/ --strict --ignore-missing-imports --exclude 'aggregator/a
 # Build and install the Rust PyO3 extension (required for STARK tests)
 cd stark_stwo && maturin develop --features python --release && cd ..
 
-# Run Rust tests (585 passing, 127 ignored slow STARK integration tests — 2026-12-08)
+# Run Rust tests (586 passing, 127 ignored slow STARK integration tests — 2026-12-09)
 #
 # ALWAYS use `cargo test`, never `cargo build`, to decide whether code is dead.
 # `cargo build` does not compile `#[cfg(test)]`, so its "never used" warning is
@@ -158,25 +158,34 @@ Fiat-Shamir transcript: `c_tilde` → `merkle_root` → Tree0 → Tree1 → fing
 
 ### `aggregator/api.py`
 - `POST /transactions` — submit signed tx; response includes `tx_hash` (64-char hex) when accepted
-- `POST /batch/run?prove_witnesses=false` — respects min_batch_size
-- `POST /batch/flush?prove_witnesses=false` — forces batch from mempool
+- `POST /batch/run?prove_witnesses=false&prove_tree=false` — respects min_batch_size
+- `POST /batch/flush?prove_witnesses=false&prove_tree=false` — forces batch from mempool.
+  `prove_tree=true` aggregates EVERY signature (the V7 path) and is what gives each
+  transaction an inclusion proof; batch responses carry `has_tree_proof`,
+  `tree_merkle_root` (R, 0x-hex — not `merkle_root`, the pre-proof SHA3 root) and
+  `tree_leaf_count`
 - `GET /stats`, `GET /health`, `GET /node/config`
 - `GET /batches?limit=50` — list recent batches, newest-first (1–200)
 - `GET /batch/{batch_id}` — batch status by UUID
 - `GET /batch/{batch_id}/witness` — witness/proof status
 - `GET /batch/{batch_id}/transactions` — ordered list of tx hashes in batch; 404 if not found
 - `GET /transaction/{tx_hash}` — tx lifecycle status: `"pending"` (in mempool), `"batched"` (batch_id set), 404 if unknown
+- `GET /transaction/{tx_hash}/inclusion` — the tx's proof of membership in R: `batch_id`,
+  `merkle_root` (R), `tx_hash`, `trace_root10`, `trace_root8`, `index`, `siblings` — the
+  arguments of `BatchInclusionV7.isIncluded` besides the registry. 409 while pending, 404 if
+  unknown or the batch has no tree proof. Finalization is the registry's answer, not the node's
 - `GET /mempool?limit=100` — current size, capacity, first N pending tx hashes (FIFO)
 - Rate limiting: 100 tx/min, 20 batch ops/min, 200 reads/min (shared across read endpoints)
 - `python -m aggregator [--host HOST] [--port PORT] [--reload]` — start the HTTP server
 
 ### `sdk/python/qlsa/`
 - `Wallet` — generate ML-DSA-65 keypair, sign transactions, context manager wipes key; `is_wiped` property; `sign_transaction()` raises `ValueError` after `wipe()`
-- `LocalClient` — in-process, `.submit()`, `.run_cycle()`, `.flush()`, `.prove_witness(tx)`, `.history(limit=None)`, `.get_transaction(tx_hash)`, `.get_mempool(limit=100)`, `.get_batch_transactions(batch_id)`
-- `HttpClient` — HTTP, same API, `.prove_witness()` runs locally; `.history(limit=50)` (newest-first, 1–200); `.wait_for_batch(batch_id, *, timeout=60.0, poll_interval=2.0)` polling helper; `.get_transaction(tx_hash)`, `.get_mempool(limit=100)`, `.get_batch_transactions(batch_id)`
+- `LocalClient` — in-process, `.submit()`, `.run_cycle(prove_witnesses=False, prove_tree=False)`, `.flush(…same…)`, `.prove_witness(tx)`, `.history(limit=None)`, `.get_transaction(tx_hash)`, `.get_inclusion(tx_hash)`, `.get_mempool(limit=100)`, `.get_batch_transactions(batch_id)`
+- `HttpClient` — HTTP, same API, `.prove_witness()` runs locally; `.history(limit=50)` (newest-first, 1–200); `.wait_for_batch(batch_id, *, timeout=60.0, poll_interval=2.0)` polling helper; `.get_transaction(tx_hash)`, `.get_inclusion(tx_hash)`, `.get_mempool(limit=100)`, `.get_batch_transactions(batch_id)`; `run_cycle`/`flush` take `prove_tree`
+- `TransactionInclusion` — `get_inclusion`'s result (None while pending / unknown / no tree proof); `.contract_args()` → `(merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings)` for `BatchInclusionV7.isIncluded(registry, …)`. `index` is not an identifier — key on `tx_hash`. TS: `AggregatorClient.getInclusion`, `runCycle/flush(proveWitnesses, proveTree)`
 - `TransactionBuilder` — auto-nonce counter with `.next_nonce` and `.reset_nonce(n=0)`
 - `WitnessStatus` — `has_witness`, `onchain_commitment`, `c_tilde_hex`, `max_norms`
-- `BatchStatus` — `is_proven`, `has_witness`, `witness_commitment`
+- `BatchStatus` — `is_proven`, `has_witness`, `witness_commitment`, `has_tree_proof`, `tree_merkle_root` (R)
 - `TransactionStatus` — `tx_hash`, `status` ("pending"|"batched"|"unknown"), `batch_id?`
 - `MempoolStatus` — `size`, `capacity`, `tx_hashes`
 - `SubmitResult.tx_hash` — set when `accepted=True`

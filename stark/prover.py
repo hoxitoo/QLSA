@@ -2647,6 +2647,54 @@ def prove_mldsa_aggregation_tree(
     )
 
 
+@dataclass(frozen=True)
+class InclusionProof:
+    """One member's proof that its transaction is in batch **R** — the arguments
+    of ``BatchInclusionV7.isIncluded(registry, merkleRoot, txHash, traceRoot10,
+    traceRoot8, index, siblings)`` besides the registry and ``merkleRoot``.
+
+    The leaf binds the transaction hash (its first 124 bits) to the trace roots
+    of the two proofs that verified its signature; a path from it to a FINALIZED
+    R means the batch proof covers this transaction's signature — within the
+    limits the batch proof always has (limitation 0; VFRI-partial on-chain).
+
+    ``index`` is not an identifier: the last member of an odd tree level also
+    verifies at ``index + 1``. Key on ``tx_hash``.
+    """
+
+    tx_hash: bytes
+    trace_root10: bytes
+    trace_root8: bytes
+    index: int
+    siblings: tuple[bytes, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        """0x-hex form — the shape the HTTP API serves and a web3 call takes."""
+        return {
+            "tx_hash": "0x" + self.tx_hash.hex(),
+            "trace_root10": "0x" + self.trace_root10.hex(),
+            "trace_root8": "0x" + self.trace_root8.hex(),
+            "index": self.index,
+            "siblings": ["0x" + s.hex() for s in self.siblings],
+        }
+
+
+def _inclusion_from_ext(d: dict[str, Any]) -> InclusionProof:
+    def b32(name: str, v: str) -> bytes:
+        raw = bytes.fromhex(v[2:] if v.startswith("0x") else v)
+        if len(raw) != 32:
+            raise RuntimeError(f"inclusion {name} is {len(raw)} bytes, expected 32")
+        return raw
+
+    return InclusionProof(
+        tx_hash=b32("txHash", d["txHash"]),
+        trace_root10=b32("traceRoot10", d["traceRoot10"]),
+        trace_root8=b32("traceRoot8", d["traceRoot8"]),
+        index=int(d["index"]),
+        siblings=tuple(b32("sibling", x) for x in d["siblings"]),
+    )
+
+
 @dataclass
 class TreeRecursiveBundlesResult:
     """The aggregation tree's two roots, ready for ``BatchRegistryV7``.
@@ -2680,11 +2728,21 @@ class TreeRecursiveBundlesResult:
     #: equals the batch size, which is what "N signatures, one proof" means.
     leaf_count: int
     n_queries: int
+    #: Every member's :class:`InclusionProof` under ``merkle_root``, in batch
+    #: order — built from the SAME batch tree the proofs ran under.
+    inclusion: tuple[InclusionProof, ...] = ()
 
     @property
     def security_bits(self) -> int:
         """On-chain soundness: ``log_blowup(6) * n_queries + pow_bits(10)``."""
         return 6 * self.n_queries + 10
+
+    def inclusion_for(self, tx_hash: bytes) -> InclusionProof | None:
+        """The inclusion proof of the member with this transaction hash."""
+        for p in self.inclusion:
+            if p.tx_hash == tx_hash:
+                return p
+        return None
 
 
 def gen_tree_recursive_bundles(
@@ -2747,7 +2805,7 @@ def gen_tree_recursive_bundles(
         tx_hashes.append(hashlib.sha3_256(bytes(msg)).digest())
 
     try:
-        b10, b8, merkle_root = _ext.gen_mldsa_tree_recursive_bundles_py(
+        b10, b8, merkle_root, members = _ext.gen_mldsa_tree_recursive_bundles_py(
             witnesses, tx_hashes, n_queries, num_folds, fan_in)
     except Exception as exc:
         raise RuntimeError(f"tree bundle generation failed: {exc}") from exc
@@ -2761,12 +2819,20 @@ def gen_tree_recursive_bundles(
             f"derived merkle root is {len(root)} bytes, expected 32: {merkle_root!r}"
         )
 
+    inclusion = tuple(_inclusion_from_ext(m) for m in members)
+    # One proof per member, in order, each about the transaction it was built
+    # for — checked, because a shifted list would hand every client a proof for
+    # someone else's transaction.
+    if [p.tx_hash for p in inclusion] != tx_hashes:
+        raise RuntimeError("inclusion proofs do not match the batch's transactions in order")
+
     return TreeRecursiveBundlesResult(
         log10=_to_recursive_bundle(b10),
         log8=_to_recursive_bundle(b8),
         merkle_root=root,
         leaf_count=len(entries),
         n_queries=n_queries,
+        inclusion=inclusion,
     )
 
 

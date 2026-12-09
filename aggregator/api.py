@@ -487,6 +487,40 @@ def transaction_status(tx_hash: str, request: Request) -> dict[str, Any]:
     raise HTTPException(status_code=404, detail=f"transaction {tx_hash!r} not found")
 
 
+@app.get("/transaction/{tx_hash}/inclusion")
+def transaction_inclusion(tx_hash: str, request: Request) -> dict[str, Any]:
+    """This transaction's proof of membership in its batch root R.
+
+    The fields are the arguments of ``BatchInclusionV7.isIncluded(registry,
+    merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings)`` besides the
+    registry. Whether R is FINALIZED is the registry's answer, not this node's —
+    ``isIncluded`` asks it on-chain.
+
+    Returns 409 while the transaction is still pending, 404 when it is unknown
+    or its batch carries no tree proof (``prove_tree`` was off).
+    """
+    _check_tx_hash(tx_hash)
+    tx_hash = tx_hash.lower()
+    node: AggregatorNode = request.app.state.node
+    if node.mempool.contains(tx_hash):
+        raise HTTPException(status_code=409, detail="transaction is pending, not yet batched")
+    found = node.get_inclusion(tx_hash)
+    if found is None:
+        raise HTTPException(
+            status_code=404,
+            detail="no inclusion proof: transaction unknown, or its batch has no tree proof",
+        )
+    result, proof = found
+    merkle_root = result.tree_merkle_root
+    if merkle_root is None:  # get_inclusion returns only tree-proved batches
+        raise HTTPException(status_code=500, detail="batch lost its tree proof")
+    return {
+        "batch_id": result.batch.batch_id,
+        "merkle_root": "0x" + merkle_root.hex(),
+        **proof.to_json(),
+    }
+
+
 @app.get("/mempool")
 def mempool_status(
     request: Request,
@@ -620,13 +654,29 @@ def submit_transaction(payload: TxPayload, request: Request) -> SubmitResponse:
         )
 
 
+def _tree_fields(result: Any) -> dict[str, Any]:
+    """Whether the batch carries the aggregation-tree proof, and its R — the
+    ``merkleRoot`` ``BatchRegistryV7`` and ``BatchInclusionV7`` take. Not the
+    same value as ``merkle_root`` above, which is the pre-proof SHA3 root."""
+    r = result.tree_merkle_root
+    return {
+        "has_tree_proof": result.has_tree_proof,
+        "tree_merkle_root": None if r is None else "0x" + r.hex(),
+        "tree_leaf_count": result.tree_leaf_count,
+    }
+
+
 @app.post("/batch/run")
 def batch_run(
     request: Request,
     prove_witnesses: bool = Query(default=False),
+    prove_tree: bool = Query(default=False),
 ) -> dict[str, Any]:
+    """``prove_tree=true`` aggregates EVERY signature into the tree proof for
+    ``BatchRegistryV7`` and gives each transaction an inclusion proof
+    (``GET /transaction/{tx_hash}/inclusion``); without it there is none."""
     node: AggregatorNode = request.app.state.node
-    result = node.run_cycle(prove_witnesses=prove_witnesses)
+    result = node.run_cycle(prove_witnesses=prove_witnesses, prove_tree=prove_tree)
     if result is None:
         return {"status": "no_batch", "reason": "insufficient transactions in mempool"}
     return {
@@ -639,6 +689,7 @@ def batch_run(
         "has_witness": result.has_witness,
         "witness_commitment": result.witness_commitment,
         **_witness_fields(result),
+        **_tree_fields(result),
     }
 
 
@@ -663,6 +714,7 @@ def batch_status(batch_id: str, request: Request) -> dict[str, Any]:
         "has_witness": result.has_witness,
         "witness_commitment": result.witness_commitment,
         **_witness_fields(result),
+        **_tree_fields(result),
     }
 
 
@@ -704,9 +756,13 @@ def batch_witness(batch_id: str, request: Request) -> dict[str, Any]:
 def batch_flush(
     request: Request,
     prove_witnesses: bool = Query(default=False),
+    prove_tree: bool = Query(default=False),
 ) -> dict[str, Any]:
+    """``prove_tree=true`` aggregates EVERY signature into the tree proof for
+    ``BatchRegistryV7`` and gives each transaction an inclusion proof
+    (``GET /transaction/{tx_hash}/inclusion``); without it there is none."""
     node: AggregatorNode = request.app.state.node
-    result = node.force_cycle(prove_witnesses=prove_witnesses)
+    result = node.force_cycle(prove_witnesses=prove_witnesses, prove_tree=prove_tree)
     if result is None:
         return {"status": "empty"}
     return {
@@ -719,4 +775,5 @@ def batch_flush(
         "has_witness": result.has_witness,
         "witness_commitment": result.witness_commitment,
         **_witness_fields(result),
+        **_tree_fields(result),
     }

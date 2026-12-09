@@ -7,6 +7,7 @@ import type {
   SenderTxHistory,
   SubmitResult,
   TransactionPayload,
+  TransactionInclusion,
   TransactionStatus,
   WitnessStatus,
 } from "./types.js";
@@ -47,6 +48,8 @@ interface RawBatchStatus {
   has_vfri10?: boolean;
   vfri10_commitment_log10?: string;
   vfri10_commitment_log8?: string;
+  has_tree_proof?: boolean;
+  tree_merkle_root?: string | null;
 }
 
 function _validateTransaction(tx: TransactionPayload): void {
@@ -106,9 +109,14 @@ export class AggregatorClient {
    * Attempt to create a batch (respects the node's min_batch_size).
    * Returns null if there are not enough pending transactions.
    * @param proveWitnesses  When true, request VFRI7/VFRI8/VFRI9 witness generation (requires PyO3 ext).
+   * @param proveTree  When true, aggregate EVERY signature into the tree proof, so each
+   *                   transaction gets an inclusion proof (`getInclusion`).
    */
-  async runCycle(proveWitnesses = false): Promise<BatchStatus | null> {
-    const path = proveWitnesses ? "/batch/run?prove_witnesses=true" : "/batch/run";
+  async runCycle(proveWitnesses = false, proveTree = false): Promise<BatchStatus | null> {
+    const q: string[] = [];
+    if (proveWitnesses) q.push("prove_witnesses=true");
+    if (proveTree) q.push("prove_tree=true");
+    const path = "/batch/run" + (q.length ? "?" + q.join("&") : "");
     const data = await this._post<{ status: string } & Partial<RawBatchStatus>>(path, {});
     if (data.status === "no_batch") return null;
     return this._toBatchStatus(data as RawBatchStatus);
@@ -118,9 +126,14 @@ export class AggregatorClient {
    * Force a batch from whatever is in the mempool.
    * Returns null if the mempool is empty.
    * @param proveWitnesses  When true, request VFRI7/VFRI8/VFRI9 witness generation (requires PyO3 ext).
+   * @param proveTree  When true, aggregate EVERY signature into the tree proof, so each
+   *                   transaction gets an inclusion proof (`getInclusion`).
    */
-  async flush(proveWitnesses = false): Promise<BatchStatus | null> {
-    const path = proveWitnesses ? "/batch/flush?prove_witnesses=true" : "/batch/flush";
+  async flush(proveWitnesses = false, proveTree = false): Promise<BatchStatus | null> {
+    const q: string[] = [];
+    if (proveWitnesses) q.push("prove_witnesses=true");
+    if (proveTree) q.push("prove_tree=true");
+    const path = "/batch/flush" + (q.length ? "?" + q.join("&") : "");
     const data = await this._post<{ status: string } & Partial<RawBatchStatus>>(path, {});
     if (data.status === "empty") return null;
     return this._toBatchStatus(data as RawBatchStatus);
@@ -276,6 +289,42 @@ export class AggregatorClient {
   }
 
   /**
+   * This transaction's proof of membership in its batch root R, for
+   * `BatchInclusionV7.isIncluded` — pass `registry` first, then
+   * `merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings`.
+   *
+   * Resolves to `null` while the transaction is pending (409), or when it is
+   * unknown or its batch has no tree proof (404).
+   */
+  async getInclusion(txHash: string): Promise<TransactionInclusion | null> {
+    try {
+      const d = await this._get<{
+        tx_hash: string;
+        batch_id: string;
+        merkle_root: string;
+        trace_root10: string;
+        trace_root8: string;
+        index: number;
+        siblings: string[];
+      }>(`/transaction/${txHash}/inclusion`);
+      return {
+        txHash: d.tx_hash,
+        batchId: d.batch_id,
+        merkleRoot: d.merkle_root,
+        traceRoot10: d.trace_root10,
+        traceRoot8: d.trace_root8,
+        index: d.index,
+        siblings: d.siblings,
+      };
+    } catch (e) {
+      if (e instanceof AggregatorHttpError && (e.status === 404 || e.status === 409)) {
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /**
    * Return a snapshot of the current mempool.
    *
    * `limit` (1–1000) caps how many tx hashes are returned (default 100).
@@ -416,6 +465,8 @@ export class AggregatorClient {
       hasVfri10: data.has_vfri10 ?? false,
       vfri10CommitmentLog10: data.vfri10_commitment_log10,
       vfri10CommitmentLog8: data.vfri10_commitment_log8,
+      hasTreeProof: data.has_tree_proof ?? false,
+      treeMerkleRoot: data.tree_merkle_root ?? undefined,
     };
   }
 

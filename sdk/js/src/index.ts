@@ -8,6 +8,7 @@ export type {
   SenderTxHistory,
   SubmitResult,
   TransactionPayload,
+  TransactionInclusion,
   TransactionStatus,
   WitnessStatus,
 } from "./types.js";
