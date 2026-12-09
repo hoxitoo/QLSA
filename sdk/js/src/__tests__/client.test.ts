@@ -438,3 +438,85 @@ describe("AggregatorClient listBatches proven filter", () => {
     await expect(client.listBatches(50, false)).rejects.toThrow();
   });
 });
+
+describe("AggregatorClient getInclusion (backlog item 7)", () => {
+  const realFetch = globalThis.fetch;
+  const respond = (status: number, body: unknown) => {
+    globalThis.fetch = (async () =>
+      new Response(typeof body === "string" ? body : JSON.stringify(body), {
+        status,
+        statusText: String(status),
+      })) as typeof fetch;
+  };
+  const restore = () => {
+    globalThis.fetch = realFetch;
+  };
+
+  it("maps the API's snake_case into the BatchInclusionV7 argument shape", async () => {
+    respond(200, {
+      batch_id: "b-1",
+      merkle_root: "0x" + "00".repeat(16) + "11".repeat(16),
+      tx_hash: "0x" + "ab".repeat(32),
+      trace_root10: "0x" + "00".repeat(16) + "22".repeat(16),
+      trace_root8: "0x" + "00".repeat(16) + "33".repeat(16),
+      index: 1,
+      siblings: ["0x" + "00".repeat(16) + "44".repeat(16)],
+    });
+    try {
+      const inc = await new AggregatorClient("http://x").getInclusion("ab".repeat(32));
+      expect(inc).not.toBeNull();
+      expect(inc!.batchId).toBe("b-1");
+      expect(inc!.index).toBe(1);
+      expect(inc!.traceRoot10.endsWith("22".repeat(16))).toBe(true);
+      expect(inc!.siblings).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("resolves to null while pending (409) and when unknown (404)", async () => {
+    for (const status of [404, 409]) {
+      respond(status, { detail: "x" });
+      try {
+        expect(await new AggregatorClient("http://x").getInclusion("ab".repeat(32))).toBeNull();
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it("throws on any other HTTP error", async () => {
+    respond(500, { detail: "boom" });
+    try {
+      await expect(new AggregatorClient("http://x").getInclusion("ab".repeat(32)))
+        .rejects.toBeInstanceOf(AggregatorHttpError);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("AggregatorClient proveTree (backlog item 7)", () => {
+  it("flush(false, true) asks for the tree and maps R", async () => {
+    const realFetch = globalThis.fetch;
+    let seen = "";
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      seen = String(url);
+      return new Response(JSON.stringify({
+        status: "ok", batch_id: "b-1", tx_count: 2, merkle_root: "ab",
+        is_proven: false, has_witness: false,
+        has_tree_proof: true, tree_merkle_root: "0x" + "00".repeat(16) + "11".repeat(16),
+      }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const b = await new AggregatorClient("http://x").flush(false, true);
+      expect(seen).toBe("http://x/batch/flush?prove_tree=true");
+      expect(b!.hasTreeProof).toBe(true);
+      expect(b!.treeMerkleRoot!.endsWith("11".repeat(16))).toBe(true);
+      await new AggregatorClient("http://x").runCycle(true, true);
+      expect(seen).toBe("http://x/batch/run?prove_witnesses=true&prove_tree=true");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

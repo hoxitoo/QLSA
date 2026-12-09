@@ -2663,6 +2663,9 @@ pub struct AggregationTreeSummary {
     /// dict carries proofs, not traces.
     pub root_columns10: (Vec<Vec<u32>>, u32),
     pub root_columns8: (Vec<Vec<u32>>, u32),
+    /// Every member's inclusion proof under R (`BatchInclusionV7`), from the
+    /// SAME batch tree the proofs ran under — free, and cannot drift from R.
+    pub inclusion: Vec<InclusionProof>,
     /// Statements the root attests, transitively.
     pub leaf_count: usize,
     pub depth: usize,
@@ -2771,7 +2774,17 @@ pub fn batch_inclusion_proofs(
     let (_, _, triples) = batch_leaf_inputs(entries, tx_hashes, n_queries)?;
     let tree = build_batch_tree_dual(&triples)?;
     let root = p2t8_pack(node_words(&tree.root()));
-    let proofs = triples
+    Ok((root, inclusion_from_tree(&tree, &triples, tx_hashes)?))
+}
+
+/// Every member's [`InclusionProof`] from an ALREADY BUILT batch tree — the one
+/// the aggregation tree ran under, so the proofs land on exactly that R.
+fn inclusion_from_tree(
+    tree: &crate::batch_tree::BatchTree,
+    triples: &[([u64; 4], [u64; 4], [u64; 4])],
+    tx_hashes: &[[u8; 32]],
+) -> Result<Vec<InclusionProof>, String> {
+    triples
         .iter()
         .zip(tx_hashes)
         .enumerate()
@@ -2785,8 +2798,7 @@ pub fn batch_inclusion_proofs(
                 siblings,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((root, proofs))
+        .collect()
 }
 
 /// Aggregate N ML-DSA-65 witnesses into ONE root proof.
@@ -2904,6 +2916,7 @@ pub fn prove_mldsa_aggregation_tree_with_nonce(
         batch_root,
         root_columns10: tree.levels.last().expect("≥1 level").columns[0].clone(),
         root_columns8: tree8.levels.last().expect("≥1 level").columns[0].clone(),
+        inclusion: inclusion_from_tree(&batch_tree, &triples, tx_hashes)?,
         leaf_count: entries.len(),
         depth: tree.depth(),
         node_count: tree.node_count() + tree8.node_count(),
@@ -3473,9 +3486,31 @@ pub fn gen_mldsa_tree_recursive_bundles(
     num_folds: Option<usize>,
     fan_in: usize,
 ) -> Result<(RecursiveBundleData, RecursiveBundleData, [u8; 32]), String> {
-    let (b10, b8, r, _) =
+    let (b10, b8, r, _, _) =
         tree_recursive_bundles(entries, tx_hashes, n_queries, num_folds, fan_in, None)?;
     Ok((b10, b8, r))
+}
+
+/// [`gen_mldsa_tree_recursive_bundles`] plus every member's [`InclusionProof`]
+/// under the returned R — what the aggregator hands each client so it can ask
+/// `BatchInclusionV7.isIncluded` about its own transaction.
+#[allow(clippy::type_complexity)]
+pub fn gen_mldsa_tree_recursive_bundles_with_inclusion(
+    entries: &[(
+        [[i64; 256]; 5],
+        [i64; 256],
+        [[i64; 256]; 6],
+        Vec<[i64; 256]>,
+        [[bool; 256]; 6],
+    )],
+    tx_hashes: &[[u8; 32]],
+    n_queries: usize,
+    num_folds: Option<usize>,
+    fan_in: usize,
+) -> Result<(RecursiveBundleData, RecursiveBundleData, [u8; 32], Vec<InclusionProof>), String> {
+    let (b10, b8, r, _, inclusion) =
+        tree_recursive_bundles(entries, tx_hashes, n_queries, num_folds, fan_in, None)?;
+    Ok((b10, b8, r, inclusion))
 }
 
 /// The tree bundles of a batch that ALSO moves the nonce accumulator (Ф3.2).
@@ -3514,12 +3549,13 @@ pub fn gen_mldsa_tree_recursive_bundles_with_nonce(
     st: &crate::recursive::nonce_accumulator::NonceStatement,
     transitions: &[crate::nonce_tree::NonceTransition],
 ) -> Result<TreeNonceBundles, String> {
-    let (bundle10, bundle8, merkle_root, seed_eff) = tree_recursive_bundles(
+    let (bundle10, bundle8, merkle_root, seed_eff, inclusion) = tree_recursive_bundles(
         entries, tx_hashes, n_queries, num_folds, fan_in, Some((st, transitions)))?;
     Ok(TreeNonceBundles {
         bundle10,
         bundle8,
         merkle_root,
+        inclusion,
         nonce_binding: nonce_binding_of(st),
         seed_eff,
     })
@@ -3535,6 +3571,8 @@ pub struct TreeNonceBundles {
     pub nonce_binding: [u8; 32],
     /// The seed both bundles are cross-bound under, in place of R.
     pub seed_eff: [u8; 32],
+    /// Every member's inclusion proof under R — the nonce does not enter R.
+    pub inclusion: Vec<InclusionProof>,
 }
 
 /// Domain tag for the folded seed, so `keccak256(R ‖ nonceBinding)` can never be
@@ -3607,7 +3645,10 @@ fn tree_recursive_bundles(
     num_folds: Option<usize>,
     fan_in: usize,
     nonce: Option<crate::recursive::composition_channel_t8::NonceWitness<'_>>,
-) -> Result<(RecursiveBundleData, RecursiveBundleData, [u8; 32], [u8; 32]), String> {
+) -> Result<
+    (RecursiveBundleData, RecursiveBundleData, [u8; 32], [u8; 32], Vec<InclusionProof>),
+    String,
+> {
     // Prove both trees once. R — the membership root — comes back with them and
     // is what the registry takes as `merkleRoot`.
     let trees = prove_mldsa_aggregation_tree_with_nonce(
@@ -3660,7 +3701,7 @@ fn tree_recursive_bundles(
         return Err("a tree root's trace root changed between passes — \
                     cross-binding would be unsound".into());
     }
-    Ok((b10, b8, seed, bind_seed))
+    Ok((b10, b8, seed, bind_seed, trees.inclusion))
 }
 
 /// Generate cross-bound VFRI11 hints for V23's two trace groups.
@@ -4605,6 +4646,30 @@ mod tests_vfri8 {
         let (_, _, triples) = batch_leaf_inputs(&entries, &tx_hashes, 1).unwrap();
         let tree = crate::batch_tree::build_batch_tree_dual(&triples).unwrap();
         assert_eq!(p2t8_pack(node_words(&tree.root())), root);
+    }
+
+    /// The proofs the PRODUCT path hands out — from the aggregation tree's own
+    /// batch tree — are the ones `batch_inclusion_proofs` computes, and land on
+    /// the R the tree reports. If the two diverged, every client's
+    /// `isIncluded` would ask about a root no batch was finalized under.
+    #[test]
+    fn the_aggregation_tree_hands_out_the_same_inclusion_proofs() {
+        let mut entries = Vec::new();
+        let mut tx_hashes = Vec::new();
+        for (k, seed) in [16600u64, 16601].into_iter().enumerate() {
+            let (z, c, t1, a_hat) = super::tests::make_v23_inputs(seed);
+            entries.push((z, c, t1, a_hat, [[false; 256]; 6]));
+            tx_hashes.push(std::array::from_fn::<u8, 32, _>(|i| ((k * 37 + i * 11) % 256) as u8));
+        }
+        let summary = prove_mldsa_aggregation_tree(&entries, &tx_hashes, 1, Some(6), 2)
+            .expect("tree");
+        let (root, proofs) = batch_inclusion_proofs(&entries, &tx_hashes, 1).expect("proofs");
+        assert_eq!(p2t8_pack(summary.batch_root), root, "same R");
+        assert_eq!(summary.inclusion.len(), 2);
+        for (a, b) in summary.inclusion.iter().zip(&proofs) {
+            assert_eq!((a.tx_hash, a.trace_root10, a.trace_root8, a.index, &a.siblings),
+                       (b.tx_hash, b.trace_root10, b.trace_root8, b.index, &b.siblings));
+        }
     }
 
     /// Fixture for `BatchInclusionV7` (backlog item 7): inclusion proofs for the

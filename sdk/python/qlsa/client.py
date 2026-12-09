@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from core.transaction import Transaction
 from aggregator.mempool import DuplicateTxError, MempoolFullError
 from aggregator.node import AggregatorNode
-from .models import BatchStatus, MempoolStatus, NodeConfig, NodeStats, SenderTxHistory, SubmitResult, TransactionStatus, WitnessStatus
+from .models import BatchStatus, MempoolStatus, NodeConfig, NodeStats, SenderTxHistory, SubmitResult, TransactionInclusion, TransactionStatus, WitnessStatus
 
 if TYPE_CHECKING:
     from aggregator.batcher import BatchResult
@@ -42,6 +42,9 @@ def _batch_status(result: BatchResult) -> BatchStatus:
         has_vfri10=result.has_vfri10,
         vfri10_commitment_log10=result.vfri10_commitment_log10,
         vfri10_commitment_log8=result.vfri10_commitment_log8,
+        has_tree_proof=result.has_tree_proof,
+        tree_merkle_root=None if result.tree_merkle_root is None
+        else "0x" + result.tree_merkle_root.hex(),
     )
 
 
@@ -161,14 +164,23 @@ class LocalClient:
                 mempool_size=self._node.pending_count(),
             )
 
-    def run_cycle(self, prove_witnesses: bool = False) -> BatchStatus | None:
-        """Try to create a batch (respects min_batch_size). Returns None if too few txs."""
-        result = self._node.run_cycle(prove_witnesses=prove_witnesses)
+    def run_cycle(
+        self, prove_witnesses: bool = False, prove_tree: bool = False
+    ) -> BatchStatus | None:
+        """Try to create a batch (respects min_batch_size). Returns None if too few txs.
+
+        ``prove_tree=True`` aggregates every signature into the tree proof and
+        gives each transaction an inclusion proof (``get_inclusion``)."""
+        result = self._node.run_cycle(prove_witnesses=prove_witnesses, prove_tree=prove_tree)
         return _batch_status(result) if result is not None else None
 
-    def flush(self, prove_witnesses: bool = False) -> BatchStatus | None:
-        """Force a batch from whatever is in the mempool. Returns None if empty."""
-        result = self._node.force_cycle(prove_witnesses=prove_witnesses)
+    def flush(
+        self, prove_witnesses: bool = False, prove_tree: bool = False
+    ) -> BatchStatus | None:
+        """Force a batch from whatever is in the mempool. Returns None if empty.
+
+        ``prove_tree=True`` — see :meth:`run_cycle`."""
+        result = self._node.force_cycle(prove_witnesses=prove_witnesses, prove_tree=prove_tree)
         return _batch_status(result) if result is not None else None
 
     def prove_witness(self, tx: Transaction) -> WitnessStatus:
@@ -234,6 +246,24 @@ class LocalClient:
         if batch_id is not None:
             return TransactionStatus(tx_hash=tx_hash, status="batched", batch_id=batch_id)
         return TransactionStatus(tx_hash=tx_hash, status="unknown")
+
+    def get_inclusion(self, tx_hash: str) -> TransactionInclusion | None:
+        """This transaction's proof of membership in its batch root, for
+        ``BatchInclusionV7.isIncluded`` — None while pending, when unknown, or
+        when its batch was proved without the aggregation tree."""
+        found = self._node.get_inclusion(tx_hash.lower())
+        if found is None:
+            return None
+        result, proof = found
+        root = result.tree_merkle_root
+        if root is None:
+            return None
+        j = proof.to_json()
+        return TransactionInclusion(
+            tx_hash=j["tx_hash"], batch_id=result.batch.batch_id,
+            merkle_root="0x" + root.hex(), trace_root10=j["trace_root10"],
+            trace_root8=j["trace_root8"], index=j["index"], siblings=j["siblings"],
+        )
 
     def get_mempool(self, limit: int = 100) -> MempoolStatus:
         """Return a snapshot of the current mempool state.
@@ -421,9 +451,13 @@ class HttpClient:
                 f"Aggregator /transactions response missing field: {exc}. Got: {list(data)}"
             ) from exc
 
-    def run_cycle(self, prove_witnesses: bool = False) -> BatchStatus | None:
+    def run_cycle(
+        self, prove_witnesses: bool = False, prove_tree: bool = False
+    ) -> BatchStatus | None:
         client = self._get_client()
         params = {"prove_witnesses": "true"} if prove_witnesses else {}
+        if prove_tree:
+            params["prove_tree"] = "true"
         resp = client.post(f"{self._base_url}/batch/run", params=params)
         resp.raise_for_status()
         data = self._decode_json(resp, "/batch/run")
@@ -436,9 +470,13 @@ class HttpClient:
                 f"Aggregator /batch/run response missing field: {exc}. Got: {list(data)}"
             ) from exc
 
-    def flush(self, prove_witnesses: bool = False) -> BatchStatus | None:
+    def flush(
+        self, prove_witnesses: bool = False, prove_tree: bool = False
+    ) -> BatchStatus | None:
         client = self._get_client()
         params = {"prove_witnesses": "true"} if prove_witnesses else {}
+        if prove_tree:
+            params["prove_tree"] = "true"
         resp = client.post(f"{self._base_url}/batch/flush", params=params)
         resp.raise_for_status()
         data = self._decode_json(resp, "/batch/flush")
@@ -476,6 +514,28 @@ class HttpClient:
             tx_hash=data.get("tx_hash", tx_hash),
             status=data["status"],
             batch_id=data.get("batch_id"),
+        )
+
+    def get_inclusion(self, tx_hash: str) -> TransactionInclusion | None:
+        """This transaction's proof of membership in its batch root, for
+        ``BatchInclusionV7.isIncluded``.
+
+        None while the transaction is pending (409), or when it is unknown or
+        its batch has no tree proof (404). Raises ``RuntimeError`` on any other
+        HTTP error.
+        """
+        client = self._get_client()
+        path = f"/transaction/{tx_hash}/inclusion"
+        resp = client.get(f"{self._base_url}{path}")
+        if resp.status_code in (404, 409):
+            return None
+        resp.raise_for_status()
+        data = self._decode_json(resp, path)
+        return TransactionInclusion(
+            tx_hash=data["tx_hash"], batch_id=data["batch_id"],
+            merkle_root=data["merkle_root"], trace_root10=data["trace_root10"],
+            trace_root8=data["trace_root8"], index=int(data["index"]),
+            siblings=list(data["siblings"]),
         )
 
     def get_mempool(self, limit: int = 100) -> MempoolStatus:
@@ -711,4 +771,6 @@ class HttpClient:
             has_vfri10=data.get("has_vfri10", False),
             vfri10_commitment_log10=data.get("vfri10_commitment_log10"),
             vfri10_commitment_log8=data.get("vfri10_commitment_log8"),
+            has_tree_proof=data.get("has_tree_proof", False),
+            tree_merkle_root=data.get("tree_merkle_root"),
         )

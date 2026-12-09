@@ -6033,8 +6033,12 @@ fn prove_mldsa_aggregation_tree_py(
     Ok(d.into())
 }
 
-/// gen_mldsa_tree_recursive_bundles_py(entries, tx_hashes, batch_root, n_queries, num_folds, fan_in)
-///   -> (bundle10, bundle8, merkleRoot)
+/// gen_mldsa_tree_recursive_bundles_py(entries, tx_hashes, n_queries, num_folds, fan_in)
+///   -> (bundle10, bundle8, merkleRoot, inclusion)
+///
+/// `inclusion` is one dict per member, in entry order — `txHash`, `traceRoot10`,
+/// `traceRoot8`, `index`, `siblings` — the arguments of
+/// `BatchInclusionV7.isIncluded` besides the registry and `merkleRoot`.
 ///
 /// `merkleRoot` comes BACK rather than going in: it is the membership root,
 /// derived from the trace roots, and it is simultaneously the Fiat-Shamir seed
@@ -6063,7 +6067,12 @@ fn gen_mldsa_tree_recursive_bundles_py(
     n_queries:  usize,
     num_folds:  Option<usize>,
     fan_in:     usize,
-) -> PyResult<(pyo3::Py<pyo3::types::PyDict>, pyo3::Py<pyo3::types::PyDict>, String)> {
+) -> PyResult<(
+    pyo3::Py<pyo3::types::PyDict>,
+    pyo3::Py<pyo3::types::PyDict>,
+    String,
+    Vec<pyo3::Py<pyo3::types::PyDict>>,
+)> {
     use pyo3::types::PyDict;
 
     let mut conv = Vec::with_capacity(entries.len());
@@ -6082,10 +6091,11 @@ fn gen_mldsa_tree_recursive_bundles_py(
         })?);
     }
 
-    let (b10, b8, merkle_root) = vfri2_bridge::gen_mldsa_tree_recursive_bundles(
-        &conv, &hashes, n_queries, num_folds, fan_in,
-    )
-    .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let (b10, b8, merkle_root, inclusion) =
+        vfri2_bridge::gen_mldsa_tree_recursive_bundles_with_inclusion(
+            &conv, &hashes, n_queries, num_folds, fan_in,
+        )
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
 
     let to_dict = |b: &vfri2_bridge::RecursiveBundleData| -> PyResult<pyo3::Py<PyDict>> {
         let hx = |bytes: &[u8]| format!("0x{}", hex::encode(bytes));
@@ -6110,7 +6120,20 @@ fn gen_mldsa_tree_recursive_bundles_py(
         d.set_item("outerHints", b.outer_hints.clone())?;
         Ok(d.into())
     };
-    Ok((to_dict(&b10)?, to_dict(&b8)?, format!("0x{}", hex::encode(merkle_root))))
+    // Every member's inclusion proof under R, for BatchInclusionV7.isIncluded —
+    // built from the same batch tree the proofs ran under.
+    let mut members = Vec::with_capacity(inclusion.len());
+    for p in &inclusion {
+        let hx = |bytes: &[u8]| format!("0x{}", hex::encode(bytes));
+        let d = PyDict::new(py);
+        d.set_item("txHash", hx(&p.tx_hash))?;
+        d.set_item("traceRoot10", hx(&p.trace_root10))?;
+        d.set_item("traceRoot8", hx(&p.trace_root8))?;
+        d.set_item("index", p.index)?;
+        d.set_item("siblings", p.siblings.iter().map(|s| hx(s)).collect::<Vec<_>>())?;
+        members.push(d.into());
+    }
+    Ok((to_dict(&b10)?, to_dict(&b8)?, format!("0x{}", hex::encode(merkle_root)), members))
 }
 
 /// gen_mldsa_v23_recursive_bundles_py(z, c, t1, a_hat, hints, batch_root, n_queries, num_folds)

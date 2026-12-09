@@ -29,6 +29,25 @@ export interface TransactionStatus {
   batchId?: string;
 }
 
+/**
+ * A transaction's proof of membership in its batch root R — the arguments of
+ * `BatchInclusionV7.isIncluded(registry, merkleRoot, txHash, traceRoot10,
+ * traceRoot8, index, siblings)` besides the registry, all 0x-hex. Whether R is
+ * FINALIZED is the registry's answer: `isIncluded` asks it on-chain.
+ *
+ * `index` is not an identifier (the last member of an odd tree level also
+ * verifies at index + 1); key on `txHash`.
+ */
+export interface TransactionInclusion {
+  txHash: string;
+  batchId: string;
+  merkleRoot: string;
+  traceRoot10: string;
+  traceRoot8: string;
+  index: number;
+  siblings: string[];
+}
+
 export interface WitnessStatus {
   hasWitness: boolean;
   onchainCommitment?: string;  // 32-char hex — alias for vfri7CommitmentLog10 (backward compat)
@@ -100,6 +119,10 @@ export interface BatchStatus {
   hasVfri10: boolean;
   vfri10CommitmentLog10?: string;  // 32-char hex (Poseidon2 t=4 backend)
   vfri10CommitmentLog8?: string;   // 32-char hex (Poseidon2 t=4 backend)
+  /** Whether EVERY signature is covered by the tree proof (and so `getInclusion` can serve each tx). */
+  hasTreeProof?: boolean;
+  /** R, 0x-hex — the `merkleRoot` BatchRegistryV7 / BatchInclusionV7 take. NOT `merkleRoot` above (pre-proof SHA3 root). */
+  treeMerkleRoot?: string;
 }
 
 export interface NodeStats {

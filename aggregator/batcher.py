@@ -13,6 +13,7 @@ from core.transaction import Transaction
 from aggregator.mempool import Mempool
 # Re-exported: these were defined here, and callers import them from here.
 from stark.prover import (
+    InclusionProof,
     TreeRecursiveBundlesResult,
     WitnessGroup as GroupProof,
     WitnessProof,
@@ -100,6 +101,12 @@ class BatchResult:
         prover. None when the tree was not proved.
         """
         return None if self.tree_bundles is None else self.tree_bundles.merkle_root
+
+    def inclusion_for(self, tx_hash: bytes) -> InclusionProof | None:
+        """This transaction's proof of membership in R, for
+        ``BatchInclusionV7.isIncluded`` — None when the batch has no tree proof
+        or the transaction is not in it."""
+        return None if self.tree_bundles is None else self.tree_bundles.inclusion_for(tx_hash)
 
     @property
     def has_tree_proof(self) -> bool:

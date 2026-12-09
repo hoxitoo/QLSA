@@ -46,9 +46,22 @@
 - **Решение владельца 2026-12-08:** основная цель — EVM L2/appchain'ы, затем
   публичные L2 (Base, Arbitrum) через ERC-4337. Конкретная сеть — позже (п. 14).
   Сейчас делаем независимое от сети: п. 7 (доставка клиенту) → п. 17 → п. 9/16.
-- **Дальше по п. 7:** выдать доказательство клиенту — PyO3-обёртка
-  `batch_inclusion_proofs`, `BatchResult`, `GET /transaction/{hash}/inclusion`,
-  SDK. Тесты: Solidity 305, Rust 585 (127 ignored).
+- **П. 7 закрыт целиком (2026-12-09).** Доставка: Rust `AggregationTreeSummary.inclusion`
+  (из того же батч-дерева) → PyO3 `gen_mldsa_tree_recursive_bundles_py` отдаёт 4-й элемент
+  → `InclusionProof` в `stark/prover.py` (проверка порядка tx_hash) →
+  `BatchResult.inclusion_for` → `AggregatorNode.get_inclusion` → `GET
+  /transaction/{hash}/inclusion` (409 pending, 404 нет) → SDK `get_inclusion`
+  (`TransactionInclusion.contract_args()`), TS `getInclusion`. **Найден пробел:**
+  `/batch/run|flush` и SDK не принимали `prove_tree` — через API дерево не строилось
+  никогда; добавлено (+ `has_tree_proof`, `tree_merkle_root` в ответах и `BatchStatus`).
+  Полный цикл на настоящих подписях q=20: `HttpClient` → `flush(prove_tree=True)` →
+  экспорт (`QLSA_EXPORT_INCLUSION`, тест `test_a_real_batch_hands_every_member_its_own_proof`)
+  → `contracts/scripts/check_inclusion.js`: submitBatch 14 579 795 газа, `isIncluded` true
+  для обеих, false до финализации и для чужой транзакции.
+- **Окружение контейнера:** liboqs собирается из исходников (0.16.0) в `~/liboqs-install`
+  + `~/_oqs`; расширение — `maturin build --release` + `pip install` колеса (`maturin
+  develop` требует virtualenv).
+- **Дальше:** п. 17 (гигиена документации) → п. 9 (Ф4) / п. 16 — не зависят от сети.
 
 ## 2026-11-19: Ф3.2 контракт готов — аккумулятор в батче ОКУПАЕТСЯ (последнее сделанное)
 
