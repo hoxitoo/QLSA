@@ -259,3 +259,32 @@ def test_a_real_batch_hands_every_member_its_own_proof(tmp_path) -> None:  # typ
                     "bundle8": bundle(tb.log8),
                     "members": [p.__dict__ for p in proofs],
                 }, f, indent=2)
+
+
+def test_a_hash_read_back_from_a_proof_can_be_passed_in(monkeypatch) -> None:
+    """`TransactionInclusion.tx_hash` carries `0x`; the API keys on bare
+    lowercase hex and answers 400 to anything else. Found in review
+    (2026-12-09): passing a proof's own hash back in failed."""
+    pytest.importorskip("fastapi")
+    from starlette.testclient import TestClient
+
+    import aggregator.api as api_mod
+    from aggregator.api import app
+    from sdk.python.qlsa import HttpClient, LocalClient
+
+    seen: list[str] = []
+
+    def lookup(h: str):  # type: ignore[no-untyped-def]
+        seen.append(h)
+        return _stub_found()
+
+    local = LocalClient()
+    monkeypatch.setattr(local._node, "get_inclusion", lookup)
+    assert local.get_inclusion("0x" + "AB" * 32) is not None
+    with api_mod._rate_lock:
+        api_mod._read_windows.clear()
+    with TestClient(app, base_url="http://test") as tc:
+        monkeypatch.setattr(app.state.node, "get_inclusion", lookup)
+        inc = HttpClient("http://test", _client=tc).get_inclusion("0x" + "AB" * 32)
+        assert inc is not None
+    assert seen == ["ab" * 32, "ab" * 32]

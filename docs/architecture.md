@@ -1,10 +1,11 @@
 # QLSA — Architecture
 
 > ⚠️ **STALE SNAPSHOT (pre-MVP-4).** This document describes an earlier
-> architecture iteration (QLSAVerifierV3, FRI blowup ×4). The current
-> production state is documented in `context.md` and `README.md`:
-> V23 STARK pipeline, QLSAVerifierVFRI9, BatchRegistryV5, blowup ×64 /
-> 130-bit soundness. Kept for historical reference only.
+> architecture iteration (QLSAVerifierV3, FRI blowup ×4). Kept for historical
+> reference only. The current state (2026-12-09) is in `ROADMAP.md` § 0 and
+> `CLAUDE.md` § On-Chain Contracts: V23 → aggregation tree → recursion
+> (`QLSAVerifierVFRI11` t=8 + `QLSAVerifierRecursive`) → `BatchRegistryV7`, plus
+> `BatchInclusionV7` for per-transaction membership; blowup ×64, 130-bit FRI.
 
 ## Problem
 

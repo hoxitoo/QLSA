@@ -485,6 +485,20 @@ describe("AggregatorClient getInclusion (backlog item 7)", () => {
     }
   });
 
+  it("accepts a 0x-prefixed, mixed-case hash (the form a proof returns)", async () => {
+    let seen = "";
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      seen = String(url);
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    try {
+      await new AggregatorClient("http://x").getInclusion("0x" + "AB".repeat(32));
+      expect(seen).toBe(`http://x/transaction/${"ab".repeat(32)}/inclusion`);
+    } finally {
+      restore();
+    }
+  });
+
   it("throws on any other HTTP error", async () => {
     respond(500, { detail: "boom" });
     try {

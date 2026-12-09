@@ -12,6 +12,13 @@ if TYPE_CHECKING:
     from aggregator.batcher import BatchResult
 
 
+def _bare_hex(h: str) -> str:
+    """A tx hash as the API keys it: lowercase, no ``0x`` — so a hash read back
+    from a :class:`TransactionInclusion` (which carries ``0x``) can be passed in."""
+    h = h.strip()
+    return (h[2:] if h[:2] in ("0x", "0X") else h).lower()
+
+
 def _batch_status(result: BatchResult) -> BatchStatus:
     return BatchStatus(
         batch_id=result.batch.batch_id,
@@ -251,7 +258,7 @@ class LocalClient:
         """This transaction's proof of membership in its batch root, for
         ``BatchInclusionV7.isIncluded`` — None while pending, when unknown, or
         when its batch was proved without the aggregation tree."""
-        found = self._node.get_inclusion(tx_hash.lower())
+        found = self._node.get_inclusion(_bare_hex(tx_hash))
         if found is None:
             return None
         result, proof = found
@@ -521,11 +528,12 @@ class HttpClient:
         ``BatchInclusionV7.isIncluded``.
 
         None while the transaction is pending (409), or when it is unknown or
-        its batch has no tree proof (404). Raises ``RuntimeError`` on any other
-        HTTP error.
+        its batch has no tree proof (404). Any other HTTP error is raised
+        (``httpx.HTTPStatusError``). ``tx_hash`` may carry a ``0x`` prefix —
+        the form :class:`TransactionInclusion` itself returns.
         """
         client = self._get_client()
-        path = f"/transaction/{tx_hash}/inclusion"
+        path = f"/transaction/{_bare_hex(tx_hash)}/inclusion"
         resp = client.get(f"{self._base_url}{path}")
         if resp.status_code in (404, 409):
             return None

@@ -1,5 +1,10 @@
 # Roadmap: VFRI8 (Poseidon2 Trace Commitment) + Recursive STARK
 
+> **Исторический план (2026-06-07).** Выполнен и превзойдён: VFRI8 → VFRI9 →
+> VFRI11 (t=8), рекурсия построена и развёрнута в Sepolia (стек v8). VFRI8–VFRI10
+> сняты в Ф1 и лежат в `archive/`. Текущее состояние — `ROADMAP.md` § 0; ход
+> рекурсии — `docs/roadmap/recursion.md`.
+
 > Записано: 2026-06-07. Автор: совместный анализ команды.
 
 ## Контекст и проблема

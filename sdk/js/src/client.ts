@@ -294,7 +294,8 @@ export class AggregatorClient {
    * `merkleRoot, txHash, traceRoot10, traceRoot8, index, siblings`.
    *
    * Resolves to `null` while the transaction is pending (409), or when it is
-   * unknown or its batch has no tree proof (404).
+   * unknown or its batch has no tree proof (404). `txHash` may carry `0x` —
+   * the form `TransactionInclusion.txHash` itself has.
    */
   async getInclusion(txHash: string): Promise<TransactionInclusion | null> {
     try {
@@ -306,7 +307,7 @@ export class AggregatorClient {
         trace_root8: string;
         index: number;
         siblings: string[];
-      }>(`/transaction/${txHash}/inclusion`);
+      }>(`/transaction/${txHash.replace(/^0x/i, "").toLowerCase()}/inclusion`);
       return {
         txHash: d.tx_hash,
         batchId: d.batch_id,

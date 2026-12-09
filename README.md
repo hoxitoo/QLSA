@@ -41,8 +41,9 @@ below before relying on any claim here.*
 > aggregate all N signatures into two tree roots (one per V23 FRI group), each
 > leaf binding its member to the trace roots of the proofs verifying its
 > signature (`docs/TECH_DEBT.md` § A-5), and `BatchRegistryV7` finalizes the
-> batch in ONE transaction at a measured **14,663,950 gas** with the batch
-> identifier DERIVED from the proofs. `tests/test_batch_tree_product.py` pins
+> batch in ONE transaction at a measured **14,663,950 gas** (14,576,578 since a
+> batch became one storage slot, 2026-11-19) with the batch identifier DERIVED
+> from the proofs. `tests/test_batch_tree_product.py` pins
 > the claim as `tree_leaf_count == len(batch.transactions)`.
 >
 > This was reported complete once before it was true: an audit on 2026-10-04
@@ -58,11 +59,14 @@ below before relying on any claim here.*
 > note that tree nodes still prove sequentially). Choose by which registry you
 > target; `prove_tree` is opt-in and never implicit.
 >
-> The step is specified in [`ROADMAP.md`](ROADMAP.md) § "Следующий шаг — Ф2.3",
-> down to the test that would make it checkable rather than observable: a batch
-> of N transactions finalizes and **all N** carry a proof. Until that test
-> exists, "N signatures in one proof" is a property of the Rust path, not of the
-> product.
+> **Since then (to 2026-12-09):** nonce updates ride inside the batch proof
+> (`BatchRegistryV7.submitBatchWithNonceUpdates`, ~2.1–3.3k gas per update, no
+> storage slot per sender); the prover checks every tree node it proves against
+> roots it derives itself (A-6); and a client can ask on-chain whether ITS
+> transaction is in a finalized batch (`BatchInclusionV7.isIncluded`), with the
+> proof served by `GET /transaction/{hash}/inclusion` and both SDKs. The whole
+> path was run on real signatures at 130-bit FRI. Current state in one place:
+> [`ROADMAP.md`](ROADMAP.md) § 0.
 >
 > ### Other known limitations
 >
@@ -70,7 +74,7 @@ below before relying on any claim here.*
 > - Two production bounds are **not reachable together** today: the recursive v8 stack
 >   gives 130-bit FRI but ~2^62 Merkle nodes; `QLSAVerifierVFRI12` gives ~2^124 nodes
 >   but 16-bit FRI (`n_queries=1`; 2 queries already exceed the per-tx cap).
-> - `MAX_SENDERS = 3000` is declared in all six registries but is **not reachable**:
+> - `MAX_SENDERS = 3000` is declared in both shipping registries but is **not reachable**:
 >   the O(n²) duplicate-sender scan makes ~200 the practical limit on `BatchRegistryV5`
 >   and fewer on `BatchRegistryV7`, and exceeding it gives OUT OF GAS rather than a
 >   clean `SenderCountExceedsLimit`. `submitBatch` (without nonces) has no such loop.
@@ -249,9 +253,12 @@ A direct migration causes **~30–40x overhead per block**, collapsing throughpu
 > The bottleneck is not cryptography — it is infrastructure.
 
 **Where this is going, and what could stop it: [`ROADMAP.md`](ROADMAP.md).** It
-carries the measured economics — including the finding that inside a transaction's
-gas limit the system does not currently break even at *any* N, because per-sender
-nonce writes, not the proof, both eat the saving and set the ceiling.
+carries the measured economics. With per-sender nonce writes the system did not
+break even at any N inside one transaction; since nonce updates ride inside the
+batch proof (2026-11-19) it does — measured on Sepolia, **break-even ≈ 296
+signatures under a ceiling of ≈ 627** at L1 calldata prices. Counted in BYTES
+instead, which is what rollups and permissioned ledgers pay for, a batch is
+26,340 bytes whatever N is and pays from **≈ 9 signatures** (ROADMAP § 1.7).
 
 ---
 
@@ -279,6 +286,22 @@ It is a **post-quantum aggregation layer** that makes PQ signatures usable at sc
 
 ## Current Status
 
+**As of 2026-12-09** — the authoritative summary is [`ROADMAP.md`](ROADMAP.md) § 0
+(Russian); in short:
+
+| | |
+|---|---|
+| Signature path | ML-DSA-65 → V23 (8 AIRs) → aggregation tree (every signature) → recursion → `BatchRegistryV7`, one transaction, 130-bit FRI |
+| Public network | Sepolia, registry `0xC071BdC6e46421fD4DaCfd54B58EdA2089d1F1cC`; first batch 2026-11-17 |
+| Nonces | inside the batch proof — 2,119 / 3,335 gas per update, identical on Sepolia |
+| Per-transaction check | `BatchInclusionV7.isIncluded` (~82k gas) + `GET /transaction/{hash}/inclusion` + SDK `get_inclusion` |
+| Economics | break-even ≈ 296 under a ceiling ≈ 627 (L1 execution); ≈ 9 by bytes |
+| Target environment | EVM L2s/appchains, then public L2s via ERC-4337 (owner decision 2026-12-08) |
+| Not closed | the FIPS 204 hash step is outside the circuit; 128-bit nodes and 130-bit FRI not together; no external audit; prover speed unmeasured |
+| Tests | 305 Solidity · 586 Rust (127 slow ignored) · 560 Python · 71 TS |
+
+Everything below in this section is the dated build log, oldest entries last.
+
 **Recursion: measured, closed, and correctly sequenced** (2026-07-30, R4.10–R4.16). The recursion's verification contour is complete — `compValue` is pinned in-circuit and Merkle-bound to the inner proof's committed composition tree (R4.10/R4.12), and `BatchRegistryV7` finalizes a batch from two cross-bound recursive bundles in one transaction. The strategic finding is about *when* recursion pays: measured against direct verification at production depth/folds, direct grows linearly and hits the per-transaction cap at 8 FRI queries, while the recursion grows ~+0.5M per doubling — **break-even at ~2 queries** (q=4: 8.96M direct vs 5.93M recursive; q=8: 16.47M vs 6.45M). Since the current demo config is 1 query (16-bit on-chain soundness) and production security needs 20, **recursion is what makes production soundness reachable at all, not a gas saving at the demo config**. Three measurement errors preceded that conclusion — a `gasLimit` above 2^24 is rejected before execution, `estimateGas` over-provisions nested calls ~3×, and a parameter tuned for a small scale (`outer_folds=2`) became the dominant cost term at a large one, which alone made recursion look 2.7× more expensive than it is. Written up in `docs/conclusions.md`.
 
 **Audit R4.8–R4.9** (2026-07-30). Crypto + code review of the newly added layer. The lazy-reduction claim underpinning the Poseidon2 rewrite was verified empirically rather than argued: a Python model mirroring the Solidity byte-for-byte was run against a fully-reduced reference over 3005 inputs (including the maximal reachable 2^32−1, exactly `P`, and `P±1`) — **0 mismatches**, peak intermediate magnitude 2^32 / 2^90 / 2^75 for t=2/4/8 against a 2^256 ceiling (2^165 headroom), confirming the in-code bounds are valid upper bounds. Findings fixed: **(a)** the Poseidon2 sponge cross-checks covered only rate-multiple lengths, leaving the hand-rewritten odd-tail padding branch pinned on neither side — closed with authoritative Rust vectors for every tail residue on both sides (t=8 n=1..12, t=4 n=1..8); **(b)** the new registry-shape probe swallowed transport errors via `except Exception`, so an RPC outage was read as "not a V6" and let a mismatched submit proceed — narrowed to contract-level exceptions only, verified against a live node; **(c)** `MAX_SENDERS = 3000` is unreachable — the O(n²) duplicate-sender scan costs ~201 gas/n², so n=3000 would need ~1821M gas (108× the cap) and the real limit is ~212, with *out of gas* rather than a clean revert; documented with the measured table across all five registries plus a regression test. Also: CI caught that a new test needed `web3` (in `requirements-testnet.txt`, which CI does not install) — it had passed locally only because the env was polluted. Verified clean: no secrets tracked, deliberate broad excepts in the aggregator's prover-crash recovery, SDK HTTP timeouts present, nonce mapping injective and monotonic. Known gap at the time, since **closed** (2026-07-31): `aggregator/` supported VFRI7–VFRI10 but not VFRI11, so it lagged the now-default stack — protocols are now selected by name and the default tracks the deployed stack. Details in `context.md`.
@@ -298,7 +321,7 @@ It is a **post-quantum aggregation layer** that makes PQ signatures usable at sc
 | `stark/` — Python prover/verifier wrappers V4–V23 + VFRI7/VFRI8/VFRI9 hint generators | ✅ Done |
 | `contracts/` — BatchRegistry(V2–**V5**), QLSAVerifier(V4–**VFRI9**), Poseidon2Channel/Merkle/MerkleW | ✅ Done |
 | `aggregator/` — Mempool, Batcher, AggregatorNode, rate limiting, HTTP API, prover-crash recovery | ✅ Done |
-| Tests — **323 Rust** + **354 Python** (no PyO3) / **~560** (with PyO3) + **~71 TS** + **958 Hardhat** | ✅ Done |
+| Tests — see the table at the top of this section (the figures once here predated the Ф1 narrowing) | ✅ |
 | `sdk/` — Python SDK (Wallet, LocalClient, HttpClient, WitnessStatus + VFRI9 fields) + JS SDK (VFRI9 parity) | ✅ Done |
 | Phase 6 — Sepolia testnet: first batch finalized (4 tx, 3234-byte proof, 9.16 s) | ✅ Done |
 | **V23** — 8-component STARK, RangeQBatch, az_hat ∈ [0,Q) — closes AzFull soundness gap | ✅ Done |
